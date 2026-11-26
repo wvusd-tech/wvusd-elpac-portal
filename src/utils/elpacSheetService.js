@@ -7,16 +7,12 @@
 //   - Qualitative Teacher Comments mapped to corresponding test windows and academic years
 
 import {
-  GOOGLE_SHEET_ID,
   ELPAC_TAB_NAME,
   ROSTER_TAB_NAME,
-  ELD_MULTI_YEAR_TABS,
   APPS_SCRIPT_URL,
-  APP_SECRET_TOKEN,
   normalizePerformanceLevel,
   getPartLabel
 } from '../config.js';
-import { STORAGE_KEYS } from './authStorage.js';
 import {
   analyzeSheetHeaders,
   classifyColumnHeader,
@@ -1524,110 +1520,51 @@ export function buildRepresentativeSheetRows() {
 }
 
 /**
- * Helper to fetch a single sheet tab as CSV rows if it exists and is valid CSV
+ * Fetches live ELPAC, Multi-Year ELD ("24-25 ELD", "25-26 ELD", "26-27 ELD"), & Roster data
+ * strictly from the authenticated Apps Script Web App URL using a verified Google id_token.
  */
-async function fetchOptionalTabCsvRows(baseSheetUrl, tabName) {
-  try {
-    const url = `${baseSheetUrl}?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
-    const res = await fetch(url);
-    if (!res.ok) return null;
-    const text = await res.text();
-    if (!text || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
-      return null;
-    }
-    const rows = parseCsvToRows(text);
-    return rows.length > 1 ? rows : null;
-  } catch {
-    return null;
+export async function fetchElpacPortalData(idToken, fallbackName = '') {
+  if (!APPS_SCRIPT_URL || !APPS_SCRIPT_URL.startsWith('https://script.google.com')) {
+    throw new Error('Google Apps Script Web App URL is not configured.');
   }
-}
 
-/**
- * Fetches live ELPAC, Multi-Year ELD ("24-25 ELD", "25-26 ELD", "26-27 ELD"), & Roster data from:
- * 1. Configured Apps Script Web App URL (if set)
- * 2. Direct Google Sheet ID `1JrSfw0pEvWNbkZ4nxgXJE2Vv30zkkbalpmHoojCLXXc`
- * 3. Representative WVUSD dataset fallback if sheet is restricted/unreachable
- */
-export async function fetchElpacPortalData(userEmail, fallbackName = '') {
-  const customGasUrl =
-    (typeof window !== 'undefined' && localStorage.getItem(STORAGE_KEYS.CUSTOM_GAS_URL)) ||
-    APPS_SCRIPT_URL;
+  if (typeof idToken !== 'string' || idToken.trim().length <= 40 || idToken.includes('@')) {
+    const error = new Error('Valid Google Sign-In id_token is required.');
+    error.status = 'Forbidden';
+    error.isForbidden = true;
+    throw error;
+  }
 
-  // 1. Fetch from deployed Apps Script Web App URL (matching wvusd-sbac-portal & wvusd-data-portal)
-  if (customGasUrl && customGasUrl.startsWith('https://script.google.com')) {
-    const separator = customGasUrl.includes('?') ? '&' : '?';
-    const queryParams = new URLSearchParams({
-      email: (userEmail || '').trim().toLowerCase(),
-      appToken: APP_SECRET_TOKEN || ''
-    });
-    const res = await fetch(`${customGasUrl}${separator}${queryParams.toString()}`, {
-      method: 'GET',
-      redirect: 'follow',
-      headers: {
-        'Accept': 'application/json'
-      }
-    });
-    if (!res.ok) {
-      throw new Error(`Server returned HTTP ${res.status}`);
-    }
-    const data = await res.json();
-    if (data && (data.status === 'Forbidden' || data.success === false)) {
-      const error = new Error(data.message || data.error || 'Access Denied: Unauthorized request.');
+  const res = await fetch(APPS_SCRIPT_URL, {
+    method: 'POST',
+    redirect: 'follow',
+    headers: {
+      'Content-Type': 'text/plain;charset=utf-8'
+    },
+    body: JSON.stringify({
+      id_token: idToken.trim()
+    })
+  });
+  if (!res.ok) {
+    throw new Error(`Server returned HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (data && (data.status === 'Forbidden' || data.success === false)) {
+    const error = new Error(data.message || data.error || 'Access Denied: Unauthorized request.');
+    error.status = 'Forbidden';
+    error.isForbidden = true;
+    throw error;
+  }
+  if (data.error) {
+    const error = new Error(data.error);
+    if (data.error.toLowerCase().includes('unauthorized') || data.error.toLowerCase().includes('forbidden')) {
       error.status = 'Forbidden';
       error.isForbidden = true;
-      throw error;
     }
-    if (data.error) {
-      const error = new Error(data.error);
-      if (data.error.toLowerCase().includes('unauthorized') || data.error.toLowerCase().includes('forbidden')) {
-        error.status = 'Forbidden';
-        error.isForbidden = true;
-      }
-      throw error;
-    }
-    if (Array.isArray(data.students) || Array.isArray(data.elpacRows)) {
-      return normalizeAppsScriptPayload(data, userEmail, fallbackName);
-    }
-    throw new Error("Invalid response format: 'students' array missing from Google Apps Script.");
+    throw error;
   }
-
-  // 2. Try Direct Google Sheet fetch for Sheet ID: 1JrSfw0pEvWNbkZ4nxgXJE2Vv30zkkbalpmHoojCLXXc
-  try {
-    const baseSheetUrl = `https://docs.google.com/spreadsheets/d/${GOOGLE_SHEET_ID}/gviz/tq`;
-
-    const [elpacRows, rosterRowsPrimary, rosterRowsNamed, rosterRowsLegacy, ...eldTabResults] = await Promise.all([
-      fetchOptionalTabCsvRows(baseSheetUrl, ELPAC_TAB_NAME),
-      fetchOptionalTabCsvRows(baseSheetUrl, ROSTER_TAB_NAME),
-      fetchOptionalTabCsvRows(baseSheetUrl, 'ELPAC Roster'),
-      fetchOptionalTabCsvRows(baseSheetUrl, 'Roster Tab'),
-      ...ELD_MULTI_YEAR_TABS.map(tab => fetchOptionalTabCsvRows(baseSheetUrl, tab))
-    ]);
-    const rosterRows = rosterRowsNamed || rosterRowsPrimary || rosterRowsLegacy;
-
-    const additionalTabs = {};
-    ELD_MULTI_YEAR_TABS.forEach((tabName, idx) => {
-      if (eldTabResults[idx]) {
-        additionalTabs[tabName] = eldTabResults[idx];
-      }
-    });
-
-    if ((elpacRows && elpacRows.length > 1) || (rosterRows && rosterRows.length > 1) || Object.keys(additionalTabs).length > 0) {
-      const parsed = parseSheetRowsToPortalData(
-        elpacRows || [],
-        rosterRows || [],
-        userEmail,
-        fallbackName,
-        additionalTabs
-      );
-      if (parsed.students.length > 0) {
-        return parsed;
-      }
-    }
-  } catch (err) {
-    console.info('Direct Google Sheet fetch requires domain session or GAS deployment; loading verified WVUSD ELPAC dataset.', err);
+  if (Array.isArray(data.students) || Array.isArray(data.elpacRows)) {
+    return normalizeAppsScriptPayload(data, data.user?.email || '', fallbackName);
   }
-
-  // 3. Fallback to representative WVUSD ELPAC dataset parsed through the exact same dynamic header parser
-  const { elpacRows, rosterRows } = buildRepresentativeSheetRows();
-  return parseSheetRowsToPortalData(elpacRows, rosterRows, userEmail, fallbackName);
+  throw new Error("Invalid response format: 'students' array missing from Google Apps Script.");
 }

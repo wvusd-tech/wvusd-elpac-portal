@@ -23,11 +23,11 @@
  *     - Cols A–D: Name, Email, Job Title, Site
  */
 
-const SHEET_ID = '1JrSfw0pEvWNbkZ4nxgXJE2Vv30zkkbalpmHoojCLXXc';
 const ELPAC_TAB_NAME = 'ELPAC';
 const ROSTER_TAB_NAMES = ['ELPAC Roster', 'Roster', 'Roster Tab'];
 const ELD_MULTI_YEAR_TABS = ['24-25 ELD', '25-26 ELD', '26-27 ELD'];
 const ALLOWED_DOMAINS = ['wvusd.org', 'sub.wvusd.org'];
+const EXPECTED_CLIENT_ID = '243489966839-kcopbaj692oat1p2hoq5lrcddq9n4k17.apps.googleusercontent.com';
 
 // Demographic headers to skip when populating raw assessmentsByTab key-value maps
 const SKIP_ASSESSMENT_MAP_HEADERS = new Set([
@@ -38,7 +38,12 @@ const SKIP_ASSESSMENT_MAP_HEADERS = new Set([
 ]);
 
 function doGet(e) {
-  return handleRequest(e);
+  return jsonResponse({
+    status: "Forbidden",
+    success: false,
+    message: "Method not allowed. Use POST with a valid Google id_token.",
+    error: "POST with id_token required."
+  }, 405);
 }
 
 function doPost(e) {
@@ -59,40 +64,27 @@ function handleRequest(e) {
       }
     }
 
-    // 1. App Token Verification (Read-side zero-trust check)
-    if (!verifyAppToken_(params, e)) {
+    // 1. Require and verify Google OAuth id_token (no ?email= or ?test_email= bypasses)
+    const idToken = (params.id_token || '').toString().trim();
+    if (!idToken) {
       return jsonResponse({
         status: "Forbidden",
         success: false,
-        message: "Invalid app token.",
-        error: "Invalid app token."
+        message: "Missing Google authentication token.",
+        error: "Unauthorized: Missing id_token."
       }, 403);
     }
 
-    // 2. Resolve user email from ?email=, ?id_token=, ?test_email=, or active Google session
-    let userEmail = (params.email || params.userEmail || '').toString().trim().toLowerCase();
-
-    if (!userEmail && params.id_token) {
-      try {
-        userEmail = verifyIdToken_(params.id_token);
-      } catch (idErr) {
-        return jsonResponse({
-          status: "Forbidden",
-          success: false,
-          message: "Expired or invalid Google token.",
-          error: "Expired or invalid Google token."
-        }, 403);
-      }
-    }
-    if (!userEmail && params.test_email) {
-      userEmail = (params.test_email || '').toString().trim().toLowerCase();
-    }
-    if (!userEmail) {
-      try {
-        userEmail = Session.getActiveUser().getEmail().toLowerCase().trim();
-      } catch (err) {
-        // Ignore
-      }
+    let userEmail = '';
+    try {
+      userEmail = verifyIdToken_(idToken);
+    } catch (idErr) {
+      return jsonResponse({
+        status: "Forbidden",
+        success: false,
+        message: "Expired or invalid Google token.",
+        error: "Expired or invalid Google token."
+      }, 403);
     }
 
     if (!userEmail || !isAllowedWvusdEmail_(userEmail)) {
@@ -105,12 +97,7 @@ function handleRequest(e) {
       }, 403);
     }
 
-    let ss;
-    try {
-      ss = SpreadsheetApp.openById(SHEET_ID);
-    } catch (openErr) {
-      ss = SpreadsheetApp.getActiveSpreadsheet();
-    }
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
 
     // Locate Roster tab ("Roster" or "Roster Tab")
     let rosterSheet = null;
@@ -295,23 +282,6 @@ function handleRequest(e) {
   }
 }
 
-/**
- * App Token Verification:
- * Validates provided token against APP_SECRET_TOKEN in Script Properties.
- */
-function verifyAppToken_(payload, e) {
-  var expectedToken = PropertiesService.getScriptProperties().getProperty("APP_SECRET_TOKEN");
-  if (!expectedToken) {
-    return true;
-  }
-  var providedToken = String(
-    (payload && payload.appToken) ||
-    (e && e.parameter && e.parameter.appToken) ||
-    ""
-  ).trim();
-  return providedToken === String(expectedToken).trim();
-}
-
 // ============================================================================
 // RBAC & AUTHENTICATION HELPERS (Matches wvusd-sbac-portal & wvusd-data-portal)
 // ============================================================================
@@ -334,7 +304,10 @@ function verifyIdToken_(idToken) {
     throw new Error('Expired or invalid Google Sign-In token.');
   }
   const data = JSON.parse(response.getContentText());
-  if (!data.email || data.email_verified !== 'true') {
+  if (data.aud !== EXPECTED_CLIENT_ID) {
+    throw new Error('Invalid Google token audience.');
+  }
+  if (!data.email || (data.email_verified !== 'true' && data.email_verified !== true)) {
     throw new Error('Could not verify Google account email.');
   }
   return data.email.toLowerCase().trim();
@@ -432,7 +405,7 @@ function resolveUserAccess_(email, allStudents, rbacContext, usersSheet) {
       email: email,
       name: sample.staffName || email.split('@')[0],
       role: sample.gradeBand === 'Elementary' ? 'ElementaryTeacher' : 'Counselor',
-      school: sample.school || 'ALL',
+      school: sample.school || 'NONE',
       authorized: true
     };
   }
@@ -452,7 +425,7 @@ function resolveUserAccess_(email, allStudents, rbacContext, usersSheet) {
           name: uName || email.split('@')[0],
           jobTitle: uTitle,
           role: 'SecondaryOrSiteTeacher',
-          school: uSite || 'ALL',
+          school: uSite || 'NONE',
           authorized: true
         };
       }
@@ -463,7 +436,8 @@ function resolveUserAccess_(email, allStudents, rbacContext, usersSheet) {
 }
 
 function canViewStudent_(userAccess, student) {
-  if (userAccess.role === 'SuperAdmin' || userAccess.school === 'ALL') return true;
+  if (userAccess.role === 'SuperAdmin') return true;
+  if (!userAccess.school || userAccess.school === 'ALL' || userAccess.school === 'NONE') return false;
 
   if (userAccess.role === 'ElementaryTeacher') {
     const staffEmails = parseEmailList_(student.staffEmail);

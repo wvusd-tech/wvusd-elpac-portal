@@ -4,8 +4,6 @@ import { GoogleOAuthProvider } from '@react-oauth/google';
 import { GOOGLE_CLIENT_ID, DISTRICT_LOGO, isBubbleStudent } from './config.js';
 import {
   saveUserSession,
-  saveCachedStudents,
-  getCachedStudents,
   clearUserSession,
   getStoredSession
 } from './utils/authStorage.js';
@@ -208,15 +206,15 @@ export default function App() {
     }
   }, []);
 
-  // Fetch ELPAC & Roster payload from Google Sheet (1JrSfw0pEvWNbkZ4nxgXJE2Vv30zkkbalpmHoojCLXXc)
-  const fetchDashboardData = useCallback(async (userEmail, fallbackName = '', isSilent = false) => {
+  // Fetch ELPAC & Roster payload from Apps Script Web App using verified Google id_token
+  const fetchDashboardData = useCallback(async (idToken, fallbackName = '', isSilent = false) => {
     if (!isSilent) {
       setIsLoading(true);
     }
     setAuthError(null);
 
     try {
-      const data = await fetchElpacPortalData(userEmail, fallbackName);
+      const data = await fetchElpacPortalData(idToken, fallbackName);
 
       if (data.error) {
         throw new Error(data.error);
@@ -228,7 +226,7 @@ export default function App() {
 
       const verifiedUser = {
         ...data.user,
-        name: data.user.name || fallbackName || userEmail.split('@')[0]
+        name: data.user.name || fallbackName || (data.user.email ? data.user.email.split('@')[0] : 'Staff')
       };
 
       const fetchedStudents = Array.isArray(data.students) ? data.students : [];
@@ -236,8 +234,7 @@ export default function App() {
       setUser(verifiedUser);
       setStudents(fetchedStudents);
 
-      saveUserSession(verifiedUser);
-      saveCachedStudents(fetchedStudents);
+      saveUserSession(verifiedUser, idToken);
 
       autoConfigureUserContext(verifiedUser, fetchedStudents);
       applyUrlBookmarkParams(fetchedStudents);
@@ -266,14 +263,14 @@ export default function App() {
     }
   }, [autoConfigureUserContext, applyUrlBookmarkParams]);
 
-  // Direct load & mount: restore Google session from sessionStorage
+  // Direct load & mount: restore Google session from active sessionStorage credential
   useEffect(() => {
     let isMounted = true;
 
     const restoreSessionOnMount = async () => {
       const stored = getStoredSession();
 
-      if (!stored || !stored.email) {
+      if (!stored || !stored.credential) {
         if (isMounted) {
           setIsAuthResolving(false);
           setUser(null);
@@ -283,29 +280,10 @@ export default function App() {
 
       setIsAuthResolving(true);
       try {
-        const cached = getCachedStudents();
-
-        if (cached && cached.length > 0 && stored.user) {
-          const cleanCached = harmonizeStudentSchoolNames(cached);
-          if (isMounted) {
-            setUser(stored.user);
-            setStudents(cleanCached);
-            autoConfigureUserContext(stored.user, cleanCached);
-            applyUrlBookmarkParams(cleanCached);
-            setIsAuthResolving(false);
-          }
-
-          try {
-            await fetchDashboardData(stored.email, stored.name, true);
-          } catch (syncErr) {
-            console.warn('Background sync using cached data:', syncErr);
-          }
-        } else {
-          if (isMounted) {
-            setIsLoading(true);
-          }
-          await fetchDashboardData(stored.email, stored.name, false);
+        if (isMounted) {
+          setIsLoading(true);
         }
+        await fetchDashboardData(stored.credential, stored.name, false);
       } catch (err) {
         console.error('Session restoration error:', err);
         if (isMounted) {
@@ -320,7 +298,7 @@ export default function App() {
     return () => {
       isMounted = false;
     };
-  }, [autoConfigureUserContext, applyUrlBookmarkParams, fetchDashboardData]);
+  }, [fetchDashboardData]);
 
   // Synchronize active filters to URL query string for bookmarks
   useEffect(() => {
@@ -346,43 +324,99 @@ export default function App() {
   const handleLogout = () => {
     setUser(null);
     setStudents([]);
+    setActiveModalStudent(null);
+    setLevelQuickFilter(null);
     setSelectedSite('ALL');
     setSelectedGrade('ALL');
     setSelectedStaff('ALL');
     setActiveStaffFilter(null);
     setActiveFlagFilter(null);
+    setActiveView('overview');
     clearUserSession();
     if (typeof window !== 'undefined') {
       window.history.replaceState(null, '', window.location.pathname);
     }
   };
 
-  // Fast Demo Switcher for Evaluation and Presentation
-  const handleDemoLogin = (demoEmail, demoName) => {
-    fetchDashboardData(demoEmail, demoName, false);
-  };
-
-  // Switch demo perspective dynamically
+  // Switch perspective locally on already-loaded SuperAdmin dataset (no email impersonation)
   const handleSwitchDemoRole = (roleType) => {
+    if (user?.role !== 'SuperAdmin') return;
+    const findSampleForBand = (band) => students.find(s => s && s.gradeBand === band);
+
     switch (roleType) {
       case 'SuperAdmin':
-        fetchDashboardData('kwendland@wvusd.org', 'Super Admin', false);
+        setSelectedSite('ALL');
+        setSelectedGrade('ALL');
+        setSelectedStaff('ALL');
+        setActiveStaffFilter(null);
+        setActiveView('overview');
         break;
-      case 'SiteAdmin':
-        fetchDashboardData('dbhsadmin@wvusd.org', 'DBHS Site Admin', false);
+      case 'SiteAdmin': {
+        const siteSample = findSampleForBand('High') || students[0];
+        if (siteSample) {
+          setSelectedSite(siteSample.school || 'ALL');
+          if (siteSample.gradeBand) setGradeBand(siteSample.gradeBand);
+        }
+        setSelectedGrade('ALL');
+        setSelectedStaff('ALL');
+        setActiveStaffFilter(null);
+        setActiveView('overview');
         break;
-      case 'HighSchoolCounselor':
-        fetchDashboardData('sburns@wvusd.org', 'Burns, S', false);
+      }
+      case 'HighSchoolCounselor': {
+        const hs = findSampleForBand('High');
+        setGradeBand('High');
+        setSelectedSite(hs?.school || 'ALL');
+        setSelectedGrade('ALL');
+        setSelectedStaff('ALL');
+        setActiveStaffFilter(null);
+        setActiveView('overview');
         break;
-      case 'MiddleSchoolCounselor':
-        fetchDashboardData('jochen@wvusd.org', 'Chen, J', false);
+      }
+      case 'MiddleSchoolCounselor': {
+        const ms = findSampleForBand('Middle');
+        setGradeBand('Middle');
+        setSelectedSite(ms?.school || 'ALL');
+        setSelectedGrade('ALL');
+        setSelectedStaff('ALL');
+        setActiveStaffFilter(null);
+        setActiveView('overview');
         break;
-      case 'ElementaryTeacher':
-        fetchDashboardData('jurbaniec@wvusd.org', 'Urbaniec, Julie', false);
+      }
+      case 'ElementaryTeacher': {
+        const elem = findSampleForBand('Elementary');
+        setGradeBand('Elementary');
+        if (elem) {
+          setSelectedSite(elem.school || 'ALL');
+          setSelectedStaff(elem.staffName || 'ALL');
+          setActiveStaffFilter({
+            staffName: elem.staffName,
+            staffEmail: elem.staffEmail,
+            school: elem.school,
+            grade: elem.grade,
+            gradeBand: 'Elementary'
+          });
+        }
+        setActiveView('roster');
         break;
-      case 'SecondaryTeacher':
-        fetchDashboardData('cschultz@wvusd.org', 'Schultz, Corolar', false);
+      }
+      case 'SecondaryTeacher': {
+        const sec = findSampleForBand('High') || findSampleForBand('Middle');
+        if (sec) {
+          setGradeBand(sec.gradeBand);
+          setSelectedSite(sec.school || 'ALL');
+          setSelectedStaff(sec.staffName || 'ALL');
+          setActiveStaffFilter({
+            staffName: sec.staffName,
+            staffEmail: sec.staffEmail,
+            school: sec.school,
+            grade: sec.grade,
+            gradeBand: sec.gradeBand
+          });
+        }
+        setActiveView('roster');
         break;
+      }
       default:
         break;
     }
@@ -687,8 +721,7 @@ export default function App() {
     return (
       <GoogleOAuthProvider clientId={GOOGLE_CLIENT_ID}>
         <LoginView
-          onLoginSuccess={(email, name) => fetchDashboardData(email, name, false)}
-          onDemoLogin={handleDemoLogin}
+          onLoginSuccess={(email, name, idToken) => fetchDashboardData(idToken, name, false)}
           isLoading={isLoading}
           authError={authError}
         />
@@ -707,7 +740,7 @@ export default function App() {
           selectedSite={selectedSite}
           students={students}
           onSearchSelect={(s) => setActiveModalStudent(s)}
-          onSwitchDemoRole={handleSwitchDemoRole}
+          onSwitchDemoRole={user?.role === 'SuperAdmin' ? handleSwitchDemoRole : null}
         />
 
         {/* Executive Control Bar */}

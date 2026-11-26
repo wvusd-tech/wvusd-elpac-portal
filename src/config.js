@@ -1,7 +1,6 @@
 // src/config.js
 // WVUSD ELPAC Longitudinal Data Portal Configuration
 
-export const GOOGLE_SHEET_ID = "1JrSfw0pEvWNbkZ4nxgXJE2Vv30zkkbalpmHoojCLXXc";
 export const ELPAC_TAB_NAME = "ELPAC";
 export const ROSTER_TAB_NAME = "Roster";
 export const ELD_MULTI_YEAR_TABS = ["24-25 ELD", "25-26 ELD", "26-27 ELD"];
@@ -9,11 +8,7 @@ export const ELD_MULTI_YEAR_TABS = ["24-25 ELD", "25-26 ELD", "26-27 ELD"];
 // Deployed Google Apps Script Web App URL
 export const APPS_SCRIPT_URL =
   (typeof import.meta !== "undefined" && import.meta.env?.VITE_APPS_SCRIPT_URL) ||
-  "https://script.google.com/macros/s/AKfycbwzIkAb5GYIYrhWXFppMIBX_Jl0xL_Tj06m2HDJ0ow6egicEn2IGm8LaTOJ0LCq2T8X/exec";
-
-export const APP_SECRET_TOKEN =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_APP_SECRET_TOKEN) ||
-  "";
+  "https://script.google.com/macros/s/AKfycbzmcAIbfi9uycBuWY9ucRBctNWBq76UxgYNOi-xEfJLdGNbByBhHxrGufwA-MlbxK6X/exec";
 
 export const GOOGLE_CLIENT_ID = "243489966839-kcopbaj692oat1p2hoq5lrcddq9n4k17.apps.googleusercontent.com";
 
