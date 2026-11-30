@@ -102,6 +102,34 @@ export function getStoredSession() {
     return null;
   };
 
+  const checkCredentialToken = (token) => {
+    if (!token) return null;
+    try {
+      const decoded = jwtDecode(token);
+      if (!decoded || !decoded.email) return null;
+
+      if (decoded.exp && (decoded.exp * 1000) <= Date.now()) {
+        console.warn('Stored Google credential has expired');
+        return null;
+      }
+
+      const email = decoded.email.toLowerCase().trim();
+      if (!isValidWvusdEmail(email)) {
+        console.warn('Stored Google credential domain is not authorized');
+        return null;
+      }
+
+      return {
+        email,
+        name: decoded.name || email.split('@')[0],
+        credential: token,
+        source: 'sessionStorage_credential'
+      };
+    } catch {
+      return null;
+    }
+  };
+
   try {
     const credSession = checkCredentialToken(sessionStorage.getItem(STORAGE_KEYS.CREDENTIAL));
     if (credSession) {
