@@ -116,7 +116,8 @@ function handleRequest(e) {
       }, 500);
     }
 
-    const rosterRows = rosterSheet ? rosterSheet.getDataRange().getValues() : [];
+    const portalCache = loadPortalCache_();
+    const rosterRows = rosterSheet ? getSheetValuesCached_(rosterSheet, portalCache) : [];
     if (!rosterRows || rosterRows.length < 2) {
       return jsonResponse({
         status: "Error",
@@ -162,7 +163,7 @@ function handleRequest(e) {
 
     // 4. Ingest Primary ELPAC Tab strictly for scoped authorized students
     const elpacSheet = ss.getSheetByName(ELPAC_TAB_NAME);
-    const elpacRows = elpacSheet ? elpacSheet.getDataRange().getValues() : [];
+    const elpacRows = elpacSheet ? getSheetValuesCached_(elpacSheet, portalCache) : [];
     if (elpacRows.length > 0) {
       ingestDynamicSheetTab(elpacRows, ELPAC_TAB_NAME, studentsMap, rbacContext, false, ss);
     }
@@ -185,7 +186,7 @@ function handleRequest(e) {
         if (tName === ELPAC_TAB_NAME) availableTabs.push(tName);
         continue;
       }
-      const tabRows = sheetObj.getDataRange().getValues();
+      const tabRows = getSheetValuesCached_(sheetObj, portalCache);
       if (tabRows && tabRows.length > 1) {
         availableTabs.push(tName);
         ingestDynamicSheetTab(tabRows, tName, studentsMap, rbacContext, false, ss);
@@ -412,7 +413,7 @@ function resolveUserAccess_(email, allStudents, rbacContext, usersSheet) {
 
   // 4. "Users" / "User" Tab check (A: Name | B: Email | C: Job Title | D: Site)
   if (usersSheet) {
-    const uData = usersSheet.getDataRange().getValues();
+    const uData = getSheetValuesCached_(usersSheet);
     for (let k = 1; k < uData.length; k++) {
       const uName = String(uData[k][0] || '').trim();
       const uEmail = String(uData[k][1] || '').trim().toLowerCase();
@@ -1087,4 +1088,77 @@ function jsonResponse(payload) {
   return ContentService.createTextOutput(JSON.stringify(payload)).setMimeType(
     ContentService.MimeType.JSON
   );
+}
+
+// ==========================================
+// NIGHTLY DRIVE JSON CACHE (Folder: 1EQP3lEgCHzYldD9TPqaBOWkH7KA5CVSf)
+// ==========================================
+const CACHE_FOLDER_ID = '1EQP3lEgCHzYldD9TPqaBOWkH7KA5CVSf';
+const CACHE_PROP_KEY = 'ELPAC_PORTAL_CACHE_FILE_ID';
+const CACHE_FILE_NAME = 'elpac_portal_cache.json';
+let _inMemoryPortalCache = null;
+
+function loadPortalCache_() {
+  if (_inMemoryPortalCache !== null) return _inMemoryPortalCache;
+  try {
+    const fileId = PropertiesService.getScriptProperties().getProperty(CACHE_PROP_KEY);
+    if (!fileId) {
+      _inMemoryPortalCache = false;
+      return null;
+    }
+    const text = DriveApp.getFileById(fileId).getBlob().getDataAsString();
+    const parsed = text ? JSON.parse(text) : null;
+    _inMemoryPortalCache = (parsed && parsed.sheets) ? parsed : false;
+    return _inMemoryPortalCache || null;
+  } catch (e) {
+    _inMemoryPortalCache = false;
+    return null;
+  }
+}
+
+function getSheetValuesCached_(sheetObj, portalCache) {
+  if (!sheetObj) return [];
+  const cache = portalCache || loadPortalCache_();
+  const name = sheetObj.getName();
+  if (cache && cache.sheets && Array.isArray(cache.sheets[name])) {
+    return cache.sheets[name];
+  }
+  return sheetObj.getDataRange().getValues();
+}
+
+function rebuildStaticCache() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const folder = DriveApp.getFolderById(CACHE_FOLDER_ID);
+  const props = PropertiesService.getScriptProperties();
+  const tz = Session.getScriptTimeZone();
+  const sheetsMap = {};
+
+  ss.getSheets().forEach(function(sh) {
+    const values = sh.getDataRange().getValues();
+    sheetsMap[sh.getName()] = values.map(function(row) {
+      return row.map(function(cell) {
+        return cell instanceof Date ? Utilities.formatDate(cell, tz, 'MM/dd/yyyy') : cell;
+      });
+    });
+  });
+
+  const jsonStr = JSON.stringify({ updatedAt: new Date().toISOString(), sheets: sheetsMap });
+  const existingId = props.getProperty(CACHE_PROP_KEY);
+  if (existingId) {
+    try {
+      DriveApp.getFileById(existingId).setContent(jsonStr);
+      return;
+    } catch (e) {
+      // Recreate below if missing
+    }
+  }
+  const files = folder.getFilesByName(CACHE_FILE_NAME);
+  if (files.hasNext()) {
+    const f = files.next();
+    f.setContent(jsonStr);
+    props.setProperty(CACHE_PROP_KEY, f.getId());
+    return;
+  }
+  const created = folder.createFile(CACHE_FILE_NAME, jsonStr, MimeType.PLAIN_TEXT);
+  props.setProperty(CACHE_PROP_KEY, created.getId());
 }
